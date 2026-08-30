@@ -15,17 +15,32 @@ perl is already a dependency of the Omarchy package itself.
 
 ## Install
 
+That's it — one command, no other packages or setup:
+
 ```sh
 omarchy plugin add https://github.com/iflis-coder/omarchy-global-menu.git --enable
 ```
 
-Then install and start the bridge as a user service (the widget also tries to
-start it for you):
+The bar widget starts the bridge itself on first mount: it launches the
+pure-Perl bridge from the plugin directory directly if no systemd unit is
+installed, or uses the unit when present. A flock guard makes sure only one
+bridge instance ever runs.
+
+Optionally place it in the bar (it already is by default):
+
+```sh
+omarchy bar move global-menu
+```
+
+### Optional: run the bridge as a user service (for logs)
+
+Only needed if you want the bridge under journald supervision:
 
 ```sh
 mkdir -p ~/.config/systemd/user
 cp ~/.config/omarchy/plugins/global-menu/bridge/omarchy-global-menu.service ~/.config/systemd/user/
 systemctl --user enable --now omarchy-global-menu
+journalctl --user -u omarchy-global-menu -f
 ```
 
 ### Making apps expose their menu

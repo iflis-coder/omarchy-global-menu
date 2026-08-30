@@ -12,8 +12,11 @@ import qs.Ui
 // submenus); activating an item writes `bus\0path` to the bridge's FIFO, which
 // dispatches it back to the application via org.a11y.atspi.Action.DoAction.
 //
-// The widget self-heals by asking systemd to (re)start the bridge if it is not
-// running, so an install needs no extra step beyond enabling the plugin.
+// The widget self-starts the bridge, so `omarchy plugin add <url> --enable` is
+// all a fresh Omarchy install needs: if the optional systemd unit is present
+// it is started (for journald logging); otherwise the pure-Perl bridge is
+// launched directly from the plugin dir. The bridge's own flock guard stops
+// duplicates. No other packages or manual setup are required.
 
 BarWidget {
   id: root
@@ -24,6 +27,9 @@ BarWidget {
   readonly property string stateDir: root.cacheRoot + "/omarchy-global-menu"
   readonly property string stateFile: root.stateDir + "/active.json"
   readonly property string fifoPath: root.stateDir + "/activate"
+  readonly property string pluginDir: root.homePath + "/.config/omarchy/plugins/global-menu"
+  readonly property string bridgeScript: root.pluginDir + "/bridge/bridge.pl"
+  readonly property string bridgeUnit: root.homePath + "/.config/systemd/user/omarchy-global-menu.service"
 
   property var state: null
   property int activeMenu: -1
@@ -62,7 +68,12 @@ BarWidget {
   }
 
   function startBridge() {
-    Util.execDetached("systemctl --user is-active --quiet omarchy-global-menu || systemctl --user start omarchy-global-menu")
+    var cmd = "if [ -f " + Util.shellQuote(root.bridgeUnit) + " ]; then\n"
+      + "  systemctl --user start omarchy-global-menu\n"
+      + "else\n"
+      + "  exec perl " + Util.shellQuote(root.bridgeScript) + "\n"
+      + "fi"
+    Util.execDetached(cmd)
   }
 
   Timer {

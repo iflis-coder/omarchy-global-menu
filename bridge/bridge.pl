@@ -22,7 +22,7 @@
 use strict;
 use warnings;
 use IO::Socket::UNIX;
-use Fcntl qw(:DEFAULT);
+use Fcntl qw(:DEFAULT LOCK_EX LOCK_NB);
 
 my $STATE_DIR = $ENV{XDG_CACHE_HOME} ? "$ENV{XDG_CACHE_HOME}/omarchy-global-menu"
                                      : "$ENV{HOME}/.cache/omarchy-global-menu";
@@ -75,11 +75,20 @@ sub write_all {
 }
 
 sub recv_n {
-  my ($sock, $n) = @_;
+  my ($sock, $n, $timeout) = @_;
+  $timeout //= 3;
   my $buf = '';
+  my $due = time() + $timeout;
   while (length($buf) < $n) {
+    my $left = $due - time();
+    die "dbus read timeout (need $n bytes)\n" if $left <= 0;
+    my $rin = '';
+    vec($rin, fileno($sock), 1) = 1;
+    my $ready = select($rin, undef, undef, $left);
+    die "dbus read timeout (need $n bytes)\n" unless $ready && $ready > 0;
     my $r = sysread($sock, my $chunk, $n - length($buf));
-    return undef unless defined $r && $r > 0;
+    die "dbus read error: $!\n" unless defined $r;
+    die "dbus connection closed\n" if $r == 0;
     $buf .= $chunk;
   }
   return $buf;
@@ -224,40 +233,53 @@ sub msg_marshal {
 # Parsed message: { kind, serial, error, sig, body }
 sub msg_read {
   my ($sock) = @_;
-  my $head = recv_n($sock, 12) or return undef;
-  my $type = unpack('x1C', $head);
-  my ($blen, $mserial) = unpack('x4 V2', $head);
-  my ($flen) = unpack('V', recv_n($sock, 4));             # fields array at byte 12
-  my $fields = recv_n($sock, $flen) or return undef;
-  my $bstart = align_to(16 + $flen, 8);
-  recv_n($sock, $bstart) if $bstart;   # pad before body (body is 8-aligned)
-  my $body = recv_n($sock, $blen) or return undef;
+  my $msg = eval {
+    my $head = recv_n($sock, 12);
+    my $type = unpack('x1C', $head);
+    my ($blen, $mserial) = unpack('x4 V2', $head);
+    my ($flen) = unpack('V', recv_n($sock, 4));             # fields array at byte 12
+    my $fields = recv_n($sock, $flen);
+    my $bstart = align_to(16 + $flen, 8);
+    recv_n($sock, $bstart) if $bstart;   # pad before body (body is 8-aligned)
+    my $body = recv_n($sock, $blen);
 
-  my $foff = 0;
-  my %h = ();
-  my $sig = '';
-  while ($foff + 3 <= length($fields)) {
-    my $epad = align_to($foff, 4);   # elements are 4-aligned (absolute => foff since blob @+20)
-    $foff += $epad;
-    last if $foff >= length($fields);
-    my $code = unpack('C', substr($fields, $foff, 1)); $foff += 1;
-    my $slen = unpack('C', substr($fields, $foff, 1)); $foff += 1;
-    my $fsig = substr($fields, $foff, $slen); $foff += $slen + 1;
-    if ($fsig eq 's' || $fsig eq 'o') {
-      my $l = unpack('V', substr($fields, $foff, 4)); $foff += 4;
-      $h{$code} = substr($fields, $foff, $l); $foff += $l + 1;  # + nul
-    } elsif ($fsig eq 'u') {
-      $h{$code} = unpack('V', substr($fields, $foff, 4)); $foff += 4;
-    } elsif ($fsig eq 'g') {
-      my $gl = unpack('C', substr($fields, $foff, 1)); $foff += 1;
-      $h{$code} = substr($fields, $foff, $gl); $foff += $gl + 1;  # + nul
-    } else {
-      last;   # unexpected header value type; bail
+    my $foff = 0;
+    my %h = ();
+    my $sig = '';
+    while ($foff + 3 <= length($fields)) {
+      my $epad = align_to($foff, 4);   # elements are 4-aligned (absolute => foff since blob @+20)
+      $foff += $epad;
+      last if $foff >= length($fields);
+      my $code = unpack('C', substr($fields, $foff, 1)); $foff += 1;
+      my $slen = unpack('C', substr($fields, $foff, 1)); $foff += 1;
+      my $fsig = substr($fields, $foff, $slen); $foff += $slen + 1;
+      if ($fsig eq 's' || $fsig eq 'o') {
+        my $l = unpack('V', substr($fields, $foff, 4)); $foff += 4;
+        $h{$code} = substr($fields, $foff, $l); $foff += $l + 1;  # + nul
+      } elsif ($fsig eq 'u') {
+        $h{$code} = unpack('V', substr($fields, $foff, 4)); $foff += 4;
+      } elsif ($fsig eq 'g') {
+        my $gl = unpack('C', substr($fields, $foff, 1)); $foff += 1;
+        $h{$code} = substr($fields, $foff, $gl); $foff += $gl + 1;  # + nul
+      } else {
+        last;   # unexpected header value type; bail
+      }
+      $sig = $h{$code} if $code == 8;
     }
-    $sig = $h{$code} if $code == 8;
-  }
 
-  return { kind => $type, serial => $mserial, reply_serial => $h{5}, error => $h{4}, sig => $sig, body => $body };
+    return { kind => $type, serial => $mserial, reply_serial => $h{5}, error => $h{4}, sig => $sig, body => $body };
+  };
+
+  if ($@) {
+    # A timed-out/partial read leaves the socket stream unusable. Drop both bus
+    # connections so the next scan reconnects from scratch. This is the guard
+    # against permanently wedged apps: no single D-Bus call can hang the bridge
+    # forever -- a blocked read aborts the scan instead.
+    close $a11y_sock   if $a11y_sock;   $a11y_sock   = undef;
+    close $session_sock if $session_sock; $session_sock = undef;
+    die $@;
+  }
+  return $msg;
 }
 
 # Unmarshal a flat body given signature. Handles: s o u i b y au a(so) (so) v.
@@ -632,6 +654,12 @@ sub ensure_buses {
     my $addr = $ENV{DBUS_SESSION_BUS_ADDRESS} || "unix:path=$ENV{XDG_RUNTIME_DIR}/bus";
     $session_sock = bus_connect($addr);
     debug "session bus: $addr";
+    # dbus-broker enforces the spec: every message after BEGIN must be Hello().
+    # Without it the broker disconnects us ("sent a message before calling
+    # Hello()") and the whole scan wedges.
+    my $h = msg_call($session_sock, 'org.freedesktop.DBus', '/org/freedesktop/DBus',
+                     'org.freedesktop.DBus', 'Hello', '');
+    die "session bus Hello failed\n" unless $h;
   }
   unless ($a11y_sock) {
     my $addr;
@@ -674,12 +702,11 @@ sub scan {
 
   my $nodes = 0;
 
-  my $pref; my $fallback;
+  my $pref;
   for my $app (a11y_children('org.a11y.atspi.Registry', '/org/a11y/atspi/accessible/root')) {
     my ($ab, $ap) = @$app;
     my $an = lc(a11y_name($ab, $ap));
     next if $an eq 'quickshell';
-    $fallback ||= [$ab, $ap];
     next unless length $an;
     for my $w (keys %wanted) {
       next unless length $w;
@@ -688,8 +715,16 @@ sub scan {
     last if $pref;
   }
 
-  my $app = $pref || $fallback;
-  return unless $app;
+  if (!$pref) {
+    # No AT-SPI peer for the focused window (e.g. a plain terminal). Report the
+    # window truthfully so the bar shows the app title -- never fall back to
+    # some random registry service (previously: xdg-desktop-portal-gtk).
+    write_active($focus, { name => ($focus->{title} || $focus->{class} || ''), menus => [] });
+    debug "no accessible app for " . ($focus->{class} // '') . " -> title only";
+    return;
+  }
+
+  my $app = $pref;
 
   my $app_name = a11y_name($app->[0], $app->[1]);
   my $bar = find_menubar($app->[0], $app->[1], \$nodes);
@@ -710,6 +745,12 @@ sub scan {
 
 sub main {
   mkdir $STATE_DIR, 0700 unless -d $STATE_DIR;
+  # Single-instance guard: the systemd unit and the widget's self-start
+  # fallback may both try to run a bridge. The first one to grab the lock owns
+  # the state dir; any other copy exits immediately.
+  my $lock_fh;
+  open $lock_fh, '>>', "$STATE_DIR/bridge.lock" or die "lock: $!";
+  flock($lock_fh, LOCK_EX | LOCK_NB) or exit 0;
   system('mkfifo', '-m', '0600', $ACTIVATE_FIFO) unless -p $ACTIVATE_FIFO;
   sysopen my $fifo, $ACTIVATE_FIFO, O_RDWR | O_NONBLOCK or die "fifo: $!";
 
