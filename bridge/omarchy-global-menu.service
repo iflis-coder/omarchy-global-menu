@@ -1,0 +1,14 @@
+[Unit]
+Description=Omarchy global menu AT-SPI bridge
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.config/omarchy/plugins/global-menu/bridge/bridge.pl
+Restart=on-failure
+RestartSec=3
+SyslogIdentifier=omarchy-global-menu
+
+[Install]
+WantedBy=graphical-session.target

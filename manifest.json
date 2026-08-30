@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "global-menu",
+  "name": "Global menu",
+  "version": "0.1.0",
+  "author": "Hicham A.",
+  "description": "macOS-style application menu bar: the focused app's menu tree in the bar, with working submenu and action dispatch via a pure-Perl AT-SPI bridge",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Global menu",
+    "description": "Focused application menu bar",
+    "category": "Compositor",
+    "allowMultiple": false,
+    "defaultSection": "left"
+  }
+}
