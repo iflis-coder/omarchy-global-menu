@@ -136,7 +136,7 @@ BarWidget {
         foreground: root.foreground
         active: root.popupOpen && root.activeMenu === index
         implicitHeight: root.barSize
-        font.pixelSize: Style.font.body
+        fontSize: Style.font.body
         onPressed: function(button) {
           if (button === Qt.LeftButton) root.openMenu(menuIndex, menuButton)
         }

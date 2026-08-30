@@ -42,12 +42,15 @@ PopupCard {
 
   // Sizing: card widths track the widest label in the current level; heights
   // track the row count, capped by PopupCard's fitted* helpers with scrolling.
+  // The width hint is recomputed explicitly on model changes (updating a text
+  // probe inside a binding evaluation causes a contentWidth binding loop).
+  property int widthHint: Style.space(140)
   Text {
     id: measurer
     visible: false
   }
 
-  function desiredWidth() {
+  function updateWidthHint() {
     measurer.font.family = bar ? bar.fontFamily : Style.font.family
     measurer.font.pixelSize = Style.font.body
     var w = 0
@@ -59,10 +62,13 @@ PopupCard {
         if (measurer.implicitWidth > w) w = measurer.implicitWidth
       }
     }
-    return Math.max(Style.space(140), Style.space(8) + w + Style.space(30) + Style.space(8))
+    widthHint = Math.max(Style.space(140), Style.space(8) + w + Style.space(30) + Style.space(8))
   }
 
-  contentWidth: root.fittedContentWidth(root.desiredWidth())
+  onCurrentEntriesChanged: root.updateWidthHint()
+  Component.onCompleted: root.updateWidthHint()
+
+  contentWidth: root.fittedContentWidth(root.widthHint)
   contentHeight: root.fittedContentHeight(list.implicitHeight)
 
   ListView {
